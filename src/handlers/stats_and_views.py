@@ -2,7 +2,7 @@ import logging
 
 from aiogram import Router, F
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery
+from aiogram.types import CallbackQuery, Message
 from sqlalchemy import select, func, or_
 
 from src.database.db import async_session
@@ -13,12 +13,9 @@ from src.keyboards.views import view_item_keyboard, stats_only_keyboard
 logger = logging.getLogger(__name__)
 router = Router()
 
-# Навигация по истории просмотров
-views_list: dict[int, list[dict]] = {}
+views_list: dict[int, list] = {}
 views_index: dict[int, int] = {}
-
-# Навигация по "Кто меня посмотрел"
-viewers_list: dict[int, list[dict]] = {}
+viewers_list: dict[int, list] = {}
 viewers_index: dict[int, int] = {}
 
 
@@ -28,18 +25,9 @@ async def get_user_by_tg(tg_id: int) -> User | None:
         return result.scalar_one_or_none()
 
 
-# ========== СТАТИСТИКА ПРОФИЛЯ ==========
+# ========== СТАТИСТИКА (общая логика) ==========
 
-@router.callback_query(F.data == "menu_stats")
-async def show_stats(callback: CallbackQuery, state: FSMContext = None):
-    if state:
-        await state.clear()
-
-    user = await get_user_by_tg(callback.from_user.id)
-    if not user:
-        await callback.answer("Сначала зарегистрируйся через /start", show_alert=True)
-        return
-
+async def _send_stats(bot, chat_id: int, user: User):
     async with async_session() as session:
         views_count = (await session.execute(
             select(func.count(View.id)).where(View.to_user_id == user.id)
@@ -59,7 +47,6 @@ async def show_stats(callback: CallbackQuery, state: FSMContext = None):
             select(func.count(Photo.id)).where(Photo.user_id == user.id)
         )).scalar() or 0
 
-    # Персональные рекомендации
     tips = []
     if photos_count == 0:
         tips.append("📸 Добавь фото — анкеты с фото смотрят в 5 раз чаще")
@@ -78,23 +65,36 @@ async def show_stats(callback: CallbackQuery, state: FSMContext = None):
     if tips:
         text += "\n\n<b>💡 Как улучшить:</b>\n" + "\n".join(f"• {t}" for t in tips)
 
+    await bot.send_message(chat_id, text, reply_markup=stats_only_keyboard())
+
+
+@router.message(F.text == "📊 Статистика")
+async def stats_from_button(message: Message, state: FSMContext = None):
+    if state:
+        await state.clear()
+    user = await get_user_by_tg(message.from_user.id)
+    if not user:
+        await message.answer("❌ Сначала зарегистрируйся через /start.")
+        return
+    await _send_stats(message.bot, message.chat.id, user)
+
+
+@router.callback_query(F.data == "menu_stats")
+async def stats_from_callback(callback: CallbackQuery, state: FSMContext = None):
+    if state:
+        await state.clear()
+    user = await get_user_by_tg(callback.from_user.id)
+    if not user:
+        await callback.answer("Сначала /start", show_alert=True)
+        return
     await callback.message.edit_reply_markup(reply_markup=None)
-    await callback.message.answer(text, reply_markup=stats_only_keyboard())
+    await _send_stats(callback.bot, callback.message.chat.id, user)
     await callback.answer()
 
 
-# ========== ИСТОРИЯ ПРОСМОТРОВ («Мои просмотры») ==========
+# ========== МОИ ПРОСМОТРЫ (общая логика) ==========
 
-@router.callback_query(F.data == "menu_views")
-async def show_my_views(callback: CallbackQuery, state: FSMContext = None):
-    if state:
-        await state.clear()
-
-    user = await get_user_by_tg(callback.from_user.id)
-    if not user:
-        await callback.answer("Сначала зарегистрируйся через /start", show_alert=True)
-        return
-
+async def _start_my_views(bot, chat_id: int, user: User):
     async with async_session() as session:
         result = await session.execute(
             select(View).where(View.from_user_id == user.id)
@@ -104,12 +104,11 @@ async def show_my_views(callback: CallbackQuery, state: FSMContext = None):
         views = list(result.scalars().all())
 
         if not views:
-            await callback.message.edit_reply_markup(reply_markup=None)
-            await callback.message.answer(
+            await bot.send_message(
+                chat_id,
                 "👀 Ты ещё никого не смотрел.\n\nНажми «🔍 Искать», чтобы начать!",
                 reply_markup=main_menu_inline_keyboard(),
             )
-            await callback.answer()
             return
 
         viewed_ids = list({v.to_user_id for v in views})
@@ -139,23 +138,45 @@ async def show_my_views(callback: CallbackQuery, state: FSMContext = None):
         })
 
     if not items:
-        await callback.message.edit_reply_markup(reply_markup=None)
-        await callback.message.answer(
+        await bot.send_message(
+            chat_id,
             "👀 История просмотров пуста.",
             reply_markup=main_menu_inline_keyboard(),
         )
-        await callback.answer()
         return
 
     views_list[user.id] = items
     views_index[user.id] = 0
 
-    await callback.message.edit_reply_markup(reply_markup=None)
-    await callback.message.answer(
+    await bot.send_message(
+        chat_id,
         f"👀 <b>Мои просмотры:</b> {len(items)} профилей\n\n"
-        f"Пропущенных можно лайкнуть прямо отсюда."
+        f"Пропущенных можно лайкнуть прямо отсюда.",
     )
-    await _show_next_view(callback.bot, callback.message.chat.id, user.id)
+    await _show_next_view(bot, chat_id, user.id)
+
+
+@router.message(F.text == "👀 Мои просмотры")
+async def views_from_button(message: Message, state: FSMContext = None):
+    if state:
+        await state.clear()
+    user = await get_user_by_tg(message.from_user.id)
+    if not user:
+        await message.answer("❌ Сначала зарегистрируйся через /start.")
+        return
+    await _start_my_views(message.bot, message.chat.id, user)
+
+
+@router.callback_query(F.data == "menu_views")
+async def views_from_callback(callback: CallbackQuery, state: FSMContext = None):
+    if state:
+        await state.clear()
+    user = await get_user_by_tg(callback.from_user.id)
+    if not user:
+        await callback.answer("Сначала /start", show_alert=True)
+        return
+    await callback.message.edit_reply_markup(reply_markup=None)
+    await _start_my_views(callback.bot, callback.message.chat.id, user)
     await callback.answer()
 
 
@@ -266,18 +287,8 @@ async def handle_view_like(callback: CallbackQuery, is_premium: bool = False):
 
 # ========== КТО МЕНЯ ПОСМОТРЕЛ ==========
 
-@router.callback_query(F.data == "who_viewed_me")
-async def show_who_viewed_me(callback: CallbackQuery, state: FSMContext = None):
-    if state:
-        await state.clear()
-
-    user = await get_user_by_tg(callback.from_user.id)
-    if not user:
-        await callback.answer("Сначала зарегистрируйся через /start", show_alert=True)
-        return
-
+async def _start_who_viewed_me(bot, chat_id: int, user: User):
     async with async_session() as session:
-        # Все просмотры моей анкеты (свежие сверху)
         result = await session.execute(
             select(View).where(View.to_user_id == user.id)
             .order_by(View.created_at.desc())
@@ -286,16 +297,14 @@ async def show_who_viewed_me(callback: CallbackQuery, state: FSMContext = None):
         views = list(result.scalars().all())
 
         if not views:
-            await callback.message.edit_reply_markup(reply_markup=None)
-            await callback.message.answer(
+            await bot.send_message(
+                chat_id,
                 "👀 Твою анкету пока никто не смотрел.\n\n"
                 "💡 Совет: загрузи фото и заполни «О себе» — так тебя будут смотреть чаще!",
                 reply_markup=main_menu_inline_keyboard(),
             )
-            await callback.answer()
             return
 
-        # Уникальные зрители (без дублей)
         viewer_ids = []
         seen = set()
         for v in views:
@@ -312,7 +321,6 @@ async def show_who_viewed_me(callback: CallbackQuery, state: FSMContext = None):
         )
         users_map = {u.id: u for u in users_result.scalars().all()}
 
-        # Кого я уже лайкнул из зрителей
         likes_result = await session.execute(
             select(Like.to_user_id).where(
                 Like.from_user_id == user.id,
@@ -331,23 +339,30 @@ async def show_who_viewed_me(callback: CallbackQuery, state: FSMContext = None):
         })
 
     if not items:
-        await callback.message.edit_reply_markup(reply_markup=None)
-        await callback.message.answer(
-            "👀 Пока никого нет.",
-            reply_markup=main_menu_inline_keyboard(),
-        )
-        await callback.answer()
+        await bot.send_message(chat_id, "👀 Пока никого нет.", reply_markup=main_menu_inline_keyboard())
         return
 
     viewers_list[user.id] = items
     viewers_index[user.id] = 0
 
-    await callback.message.edit_reply_markup(reply_markup=None)
-    await callback.message.answer(
+    await bot.send_message(
+        chat_id,
         f"👀 <b>Твою анкету посмотрели:</b> {len(items)} чел.\n\n"
         f"Показываю по одному. Можно лайкнуть в ответ!"
     )
-    await _show_next_viewer(callback.bot, callback.message.chat.id, user.id)
+    await _show_next_viewer(bot, chat_id, user.id)
+
+
+@router.callback_query(F.data == "who_viewed_me")
+async def who_viewed_from_callback(callback: CallbackQuery, state: FSMContext = None):
+    if state:
+        await state.clear()
+    user = await get_user_by_tg(callback.from_user.id)
+    if not user:
+        await callback.answer("Сначала /start", show_alert=True)
+        return
+    await callback.message.edit_reply_markup(reply_markup=None)
+    await _start_who_viewed_me(callback.bot, callback.message.chat.id, user)
     await callback.answer()
 
 
@@ -358,11 +373,7 @@ async def _show_next_viewer(bot, chat_id: int, user_id: int):
     if idx >= len(items):
         viewers_list.pop(user_id, None)
         viewers_index.pop(user_id, None)
-        await bot.send_message(
-            chat_id,
-            "✅ Больше никто не смотрел.",
-            reply_markup=main_menu_inline_keyboard(),
-        )
+        await bot.send_message(chat_id, "✅ Больше никто не смотрел.", reply_markup=main_menu_inline_keyboard())
         return
 
     item = items[idx]
