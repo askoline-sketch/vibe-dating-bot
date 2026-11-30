@@ -51,7 +51,7 @@ async def main():
     dp.include_router(start.router)
     dp.include_router(menu.router)
     dp.include_router(support.router)
-    dp.include_router(chat.router)  
+    dp.include_router(chat.router)
     dp.include_router(profile.router)
     dp.include_router(search.router)
     dp.include_router(subscription.router)

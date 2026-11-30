@@ -65,17 +65,44 @@ async def show_stats(callback: CallbackQuery):
         return
 
     async with async_session() as session:
-        users_count = (await session.execute(select(func.count(User.id)))).scalar() or 0
+        # Общие счётчики
+        users_count = (await session.execute(
+            select(func.count(User.id))
+        )).scalar() or 0
+
         banned_count = (await session.execute(
             select(func.count(User.id)).where(User.is_banned == True)
         )).scalar() or 0
-        likes_count = (await session.execute(select(func.count(Like.id)))).scalar() or 0
+
+        likes_count = (await session.execute(
+            select(func.count(Like.id))
+        )).scalar() or 0
+
         superlikes_count = (await session.execute(
             select(func.count(Like.id)).where(Like.is_super == True)
         )).scalar() or 0
-        matches_count = (await session.execute(select(func.count(Match.id)))).scalar() or 0
-        subs_count = (await session.execute(select(func.count(Subscription.id)))).scalar() or 0
-        reports_count = (await session.execute(select(func.count(Report.id)))).scalar() or 0
+
+        matches_count = (await session.execute(
+            select(func.count(Match.id))
+        )).scalar() or 0
+
+        subs_count = (await session.execute(
+            select(func.count(Subscription.id))
+        )).scalar() or 0
+
+        reports_count = (await session.execute(
+            select(func.count(Report.id))
+        )).scalar() or 0
+
+        # Топ-5 источников трафика
+        sources_result = await session.execute(
+            select(User.referral_source, func.count(User.id))
+            .where(User.referral_source.isnot(None))
+            .group_by(User.referral_source)
+            .order_by(func.count(User.id).desc())
+            .limit(5)
+        )
+        sources = sources_result.all()
 
     text = (
         "📊 <b>Статистика бота</b>\n\n"
@@ -87,6 +114,13 @@ async def show_stats(callback: CallbackQuery):
         f"💎 Premium-подписок: <b>{subs_count}</b>\n"
         f"🚨 Жалоб: <b>{reports_count}</b>"
     )
+
+    # Блок источников
+    if sources:
+        text += "\n\n<b>📈 Источники (топ-5):</b>\n"
+        for src, cnt in sources:
+            text += f"• <code>{src}</code> — {cnt}\n"
+
     await callback.message.edit_reply_markup(reply_markup=None)
     await callback.message.answer(text, reply_markup=admin_menu_keyboard())
     await callback.answer()
@@ -129,7 +163,10 @@ async def show_reports(callback: CallbackQuery):
     await callback.message.edit_reply_markup(reply_markup=None)
 
     if not reports_data:
-        await callback.message.answer("🚨 Жалоб пока нет.", reply_markup=admin_menu_keyboard())
+        await callback.message.answer(
+            "🚨 Жалоб пока нет.",
+            reply_markup=admin_menu_keyboard(),
+        )
         await callback.answer()
         return
 
@@ -241,7 +278,6 @@ async def preview_broadcast(message: Message, state: FSMContext):
             photo_id=message.photo[-1].file_id,
             caption=message.caption or "",
         )
-        preview_text = message.caption or "(фото без подписи)"
         await message.answer_photo(
             message.photo[-1].file_id,
             caption=f"📢 <b>Предпросмотр:</b>\n\n{message.caption or ''}",
@@ -252,9 +288,8 @@ async def preview_broadcast(message: Message, state: FSMContext):
             broadcast_type="text",
             text=message.text,
         )
-        preview_text = message.text
         await message.answer(
-            f"📢 <b>Предпросмотр:</b>\n\n{preview_text}\n\n"
+            f"📢 <b>Предпросмотр:</b>\n\n{message.text}\n\n"
             f"Отправить всем активным пользователям?",
             reply_markup=broadcast_confirm_keyboard(),
         )

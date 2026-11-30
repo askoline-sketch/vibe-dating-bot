@@ -26,6 +26,7 @@ class User(Base):
     )
     daily_question_date: Mapped[date] = mapped_column(Date, nullable=True)
     daily_question_answer: Mapped[str] = mapped_column(Text, nullable=True)
+    referral_source: Mapped[str] = mapped_column(String(100), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
     photos = relationship('Photo', back_populates='user', cascade='all, delete-orphan')

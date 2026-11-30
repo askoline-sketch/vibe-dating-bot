@@ -1,13 +1,12 @@
 import logging
 
 from aiogram import Router, F
-from aiogram.filters import CommandStart
+from aiogram.filters import CommandStart, CommandObject
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import Message, CallbackQuery, ReplyKeyboardRemove
 from sqlalchemy import select
 
-from src.services.profanity import contains_profanity
 from src.database.db import async_session
 from src.database.models import User
 from src.keyboards.registration import (
@@ -19,12 +18,10 @@ from src.keyboards.registration import (
 )
 
 logger = logging.getLogger(__name__)
-
 router = Router()
 
 
 class Registration(StatesGroup):
-    """Состояния регистрации."""
     name = State()
     age = State()
     gender = State()
@@ -34,9 +31,24 @@ class Registration(StatesGroup):
     confirm = State()
 
 
+# ========== /start С DEEP LINK ==========
+
+@router.message(CommandStart(deep_link=True))
+async def cmd_start_deeplink(message: Message, command: CommandObject, state: FSMContext):
+    """Обработка /start с параметром (например, t.me/bot?start=ref_123)."""
+    ref = command.args or "direct"
+    await _handle_start(message, state, referral_source=ref[:100])
+
+
 @router.message(CommandStart())
 async def cmd_start(message: Message, state: FSMContext):
-    """Обработчик /start. Проверяет, зарегистрирован ли пользователь."""
+    """Обработка обычного /start без параметра."""
+    await _handle_start(message, state, referral_source="direct")
+
+
+# ========== ОБЩАЯ ЛОГИКА ==========
+
+async def _handle_start(message: Message, state: FSMContext, referral_source: str):
     await state.clear()
 
     async with async_session() as session:
@@ -45,27 +57,40 @@ async def cmd_start(message: Message, state: FSMContext):
         )
         user = result.scalar_one_or_none()
 
+    # Существующий пользователь — короткое приветствие + меню
     if user:
-        # Убираем старую Reply-клавиатуру (если была)
         await message.answer(
-            f"С возвращением, {user.name}! 👋\n\n"
-            "Выбери действие в меню ниже:",
+            f"С возвращением, <b>{user.name}</b>! 💜",
             reply_markup=ReplyKeyboardRemove(),
         )
-        # Отправляем инлайн-меню
         await message.answer(
-            "📋 Главное меню:",
+            "Твоя анкета на месте. Что будем делать?",
             reply_markup=main_menu_inline_keyboard(),
         )
         return
 
-    # ========== РЕГИСТРАЦИЯ ==========
+    # Новый пользователь — онбординг
+    first_name = message.from_user.first_name or "друг"
     await message.answer(
-        "👋 Привет! Добро пожаловать в <b>Vibe</b>.\n\n"
-        "Давай создадим твою анкету. Это займёт 1–2 минуты.\n\n"
-        "Как тебя зовут?",
+        f"👋 <b>Привет, {first_name}!</b>\n\n"
+        f"Добро пожаловать в <b>Vibe</b> — место, где знакомства "
+        f"происходят прямо в Telegram.\n\n"
+        f"💜 <b>Что умеет бот:</b>\n"
+        f"• 🔍 Ищет людей по возрасту, полу и городу\n"
+        f"• 📸 Показывает лучшие фото из профиля\n"
+        f"• ❤️ Открывает чат при взаимной симпатии\n"
+        f"• 📊 Показывает, кто заходил к тебе в анкету\n\n"
+        f"📋 Регистрация займёт <b>1 минуту</b>.\n"
+        f"Как тебя зовут?",
+        reply_markup=ReplyKeyboardRemove(),
     )
     await state.set_state(Registration.name)
+    await state.update_data(referral_source=referral_source)
+
+    logger.info(
+        f"🆕 Новый пользователь {message.from_user.id} (@{message.from_user.username}) "
+        f"из источника: {referral_source}"
+    )
 
 
 # ========== ШАГИ РЕГИСТРАЦИИ ==========
@@ -79,7 +104,7 @@ async def reg_name(message: Message, state: FSMContext):
 
     await state.update_data(name=name)
     await message.answer(
-        f"Приятно познакомиться, {name}!\n\n"
+        f"Приятно познакомиться, <b>{name}</b>!\n\n"
         "Сколько тебе лет? (от 18 до 99)"
     )
     await state.set_state(Registration.age)
@@ -110,7 +135,7 @@ async def reg_gender(message: Message, state: FSMContext):
     await state.update_data(gender=gender)
 
     await message.answer(
-        "Кого ищем?",
+        "Кого ищешь?",
         reply_markup=looking_for_keyboard(),
     )
     await state.set_state(Registration.looking_for)
@@ -155,7 +180,8 @@ async def reg_city(message: Message, state: FSMContext):
 
     await state.update_data(city=city)
     await message.answer(
-        "Расскажи о себе в 1–2 предложениях (или нажми «Пропустить»).",
+        "Расскажи о себе в 1–2 предложениях (или нажми «Пропустить»).\n\n"
+        "💡 Совет: упомяни интересы — это повышает шанс на матч.",
         reply_markup=skip_keyboard(),
     )
     await state.set_state(Registration.bio)
@@ -163,6 +189,8 @@ async def reg_city(message: Message, state: FSMContext):
 
 @router.message(Registration.bio)
 async def reg_bio(message: Message, state: FSMContext):
+    from src.services.profanity import contains_profanity
+
     bio = "" if "Пропустить" in message.text else message.text.strip()[:300]
 
     if bio and contains_profanity(bio):
@@ -173,13 +201,14 @@ async def reg_bio(message: Message, state: FSMContext):
         return
 
     await state.update_data(bio=bio)
+
     data = await state.get_data()
     text = (
-        "📋 Проверь свою анкету:\n\n"
+        "📋 <b>Проверь свою анкету:</b>\n\n"
         f"<b>Имя:</b> {data['name']}\n"
         f"<b>Возраст:</b> {data['age']}\n"
         f"<b>Пол:</b> {'Парень' if data['gender'] == 'male' else 'Девушка'}\n"
-        f"<b>Ищу:</b> {data['looking_for']}\n"
+        f"<b>Ищу:</b> {'Парней' if data['looking_for'] == 'male' else 'Девушек' if data['looking_for'] == 'female' else 'Не важно'}\n"
         f"<b>Город:</b> {data['city']}\n"
         f"<b>О себе:</b> {data['bio'] or '—'}\n\n"
         "Всё верно?"
@@ -192,7 +221,6 @@ async def reg_bio(message: Message, state: FSMContext):
 
 @router.callback_query(F.data == "restart_profile")
 async def restart_profile(callback: CallbackQuery, state: FSMContext):
-    """Начать регистрацию заново."""
     await callback.message.edit_reply_markup(reply_markup=None)
     await callback.message.answer(
         "Хорошо, начнём заново. Как тебя зовут?",
@@ -204,7 +232,6 @@ async def restart_profile(callback: CallbackQuery, state: FSMContext):
 
 @router.callback_query(F.data == "confirm_profile")
 async def confirm_profile(callback: CallbackQuery, state: FSMContext):
-    """Сохранить пользователя в БД и показать инлайн-меню."""
     data = await state.get_data()
 
     async with async_session() as session:
@@ -217,19 +244,20 @@ async def confirm_profile(callback: CallbackQuery, state: FSMContext):
             looking_for=data['looking_for'],
             city=data['city'],
             bio=data.get('bio', ''),
+            referral_source=data.get('referral_source', 'direct'),
         )
         session.add(user)
         await session.commit()
 
     await callback.message.edit_reply_markup(reply_markup=None)
     await callback.message.answer(
-        "✅ Анкета создана!\n\n"
-        "Теперь можешь искать людей и общаться. Удачи! 🍀",
+        "✅ <b>Анкета создана!</b>\n\n"
+        "Теперь ты можешь искать людей, лайкать их и общаться. Удачи! 🍀\n\n"
+        "💡 <b>Совет:</b> загрузи 1–3 фото — анкеты с фото смотрят в 5 раз чаще.",
         reply_markup=ReplyKeyboardRemove(),
     )
-    # Показываем инлайн-меню
     await callback.message.answer(
-        "📋 Главное меню:",
+        "🏠 <b>Главное меню:</b>",
         reply_markup=main_menu_inline_keyboard(),
     )
     await state.clear()
