@@ -27,6 +27,10 @@ class User(Base):
     daily_question_date: Mapped[date] = mapped_column(Date, nullable=True)
     daily_question_answer: Mapped[str] = mapped_column(Text, nullable=True)
     referral_source: Mapped[str] = mapped_column(String(100), nullable=True)
+    referred_by: Mapped[int] = mapped_column(BigInteger, nullable=True)  # tg_id пригласившего
+    bonus_superlikes: Mapped[int] = mapped_column(Integer, default=0, server_default='0')  # накопленные бонусы
+    interests: Mapped[str] = mapped_column(String(500), nullable=True)  # "кино,спорт,игры"
+
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
     photos = relationship('Photo', back_populates='user', cascade='all, delete-orphan')

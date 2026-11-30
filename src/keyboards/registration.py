@@ -65,7 +65,10 @@ def main_menu_inline_keyboard() -> InlineKeyboardMarkup:
                 InlineKeyboardButton(text="📊 Статистика", callback_data="menu_stats"),
             ],
             [
+                InlineKeyboardButton(text="🎁 Пригласить друга", callback_data="invite_friend"),
                 InlineKeyboardButton(text="💎 Подписка", callback_data="show_subscription"),
+            ],
+            [
                 InlineKeyboardButton(text="🆘 Техподдержка", callback_data="menu_support"),
             ],
         ]

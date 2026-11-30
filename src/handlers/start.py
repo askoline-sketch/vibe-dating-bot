@@ -1,4 +1,5 @@
 import logging
+from datetime import datetime, timedelta
 
 from aiogram import Router, F
 from aiogram.filters import CommandStart, CommandObject
@@ -8,7 +9,7 @@ from aiogram.types import Message, CallbackQuery, ReplyKeyboardRemove
 from sqlalchemy import select
 
 from src.database.db import async_session
-from src.database.models import User
+from src.database.models import User, Subscription
 from src.keyboards.registration import (
     gender_keyboard,
     looking_for_keyboard,
@@ -31,24 +32,40 @@ class Registration(StatesGroup):
     confirm = State()
 
 
-# ========== /start С DEEP LINK ==========
+# ========== ОБРАБОТКА /start ==========
 
 @router.message(CommandStart(deep_link=True))
 async def cmd_start_deeplink(message: Message, command: CommandObject, state: FSMContext):
-    """Обработка /start с параметром (например, t.me/bot?start=ref_123)."""
+    """Обработка /start с параметром. Поддерживает ref_USER_TG_ID и обычные источники."""
     ref = command.args or "direct"
-    await _handle_start(message, state, referral_source=ref[:100])
+    referred_by = None
+
+    # Если параметр начинается на "ref_" — это реферальная ссылка
+    if ref.startswith("ref_"):
+        try:
+            referred_by = int(ref[4:])
+            # Защита от самореферала
+            if referred_by == message.from_user.id:
+                referred_by = None
+                referral_source = "direct"
+            else:
+                referral_source = "referral"
+        except ValueError:
+            referred_by = None
+            referral_source = ref[:100]
+    else:
+        referral_source = ref[:100]
+
+    await _handle_start(message, state, referral_source, referred_by)
 
 
 @router.message(CommandStart())
 async def cmd_start(message: Message, state: FSMContext):
     """Обработка обычного /start без параметра."""
-    await _handle_start(message, state, referral_source="direct")
+    await _handle_start(message, state, "direct", None)
 
 
-# ========== ОБЩАЯ ЛОГИКА ==========
-
-async def _handle_start(message: Message, state: FSMContext, referral_source: str):
+async def _handle_start(message: Message, state: FSMContext, referral_source: str, referred_by: int | None):
     await state.clear()
 
     async with async_session() as session:
@@ -79,17 +96,20 @@ async def _handle_start(message: Message, state: FSMContext, referral_source: st
         f"• 🔍 Ищет людей по возрасту, полу и городу\n"
         f"• 📸 Показывает лучшие фото из профиля\n"
         f"• ❤️ Открывает чат при взаимной симпатии\n"
-        f"• 📊 Показывает, кто заходил к тебе в анкету\n\n"
+        f"• 🎯 Показывает совместимость по интересам\n\n"
         f"📋 Регистрация займёт <b>1 минуту</b>.\n"
         f"Как тебя зовут?",
         reply_markup=ReplyKeyboardRemove(),
     )
     await state.set_state(Registration.name)
-    await state.update_data(referral_source=referral_source)
+    await state.update_data(
+        referral_source=referral_source,
+        referred_by=referred_by,
+    )
 
     logger.info(
         f"🆕 Новый пользователь {message.from_user.id} (@{message.from_user.username}) "
-        f"из источника: {referral_source}"
+        f"из источника: {referral_source}, реферер: {referred_by}"
     )
 
 
@@ -233,6 +253,7 @@ async def restart_profile(callback: CallbackQuery, state: FSMContext):
 @router.callback_query(F.data == "confirm_profile")
 async def confirm_profile(callback: CallbackQuery, state: FSMContext):
     data = await state.get_data()
+    referred_by = data.get("referred_by")
 
     async with async_session() as session:
         user = User(
@@ -245,9 +266,41 @@ async def confirm_profile(callback: CallbackQuery, state: FSMContext):
             city=data['city'],
             bio=data.get('bio', ''),
             referral_source=data.get('referral_source', 'direct'),
+            referred_by=referred_by,
         )
         session.add(user)
         await session.commit()
+        new_user_id = user.id
+
+        # Начисление бонусов рефереру
+        if referred_by:
+            referrer_result = await session.execute(
+                select(User).where(User.tg_id == referred_by)
+            )
+            referrer = referrer_result.scalar_one_or_none()
+
+            if referrer:
+                # +5 суперлайков рефереру
+                referrer.bonus_superlikes = (referrer.bonus_superlikes or 0) + 5
+
+                # Приглашённому — 3 дня Premium
+                new_sub = Subscription(
+                    user_id=new_user_id,
+                    plan="referral_bonus",
+                    expires_at=datetime.utcnow() + timedelta(days=3),
+                )
+                session.add(new_sub)
+                await session.commit()
+
+                # Уведомляем реферера
+                try:
+                    await callback.bot.send_message(
+                        referrer.tg_id,
+                        f"🎉 <b>По твоей ссылке пришёл новый пользователь!</b>\n\n"
+                        f"Тебе начислено <b>+5 суперлайков</b> 💎",
+                    )
+                except Exception:
+                    pass
 
     await callback.message.edit_reply_markup(reply_markup=None)
     await callback.message.answer(

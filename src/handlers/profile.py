@@ -60,6 +60,8 @@ def _format_looking_for(value: str) -> str:
 
 
 async def show_profile(message: Message, user: User, photos: list[Photo]):
+    from src.services.interests import format_interests
+
     text = (
         f"👤 <b>Твоя анкета</b>\n\n"
         f"<b>Имя:</b> {user.name}\n"
@@ -67,7 +69,8 @@ async def show_profile(message: Message, user: User, photos: list[Photo]):
         f"<b>Пол:</b> {'Парень' if user.gender == 'male' else 'Девушка'}\n"
         f"<b>Ищу:</b> {_format_looking_for(user.looking_for)}\n"
         f"<b>Город:</b> {user.city}\n"
-        f"<b>О себе:</b> {user.bio or '—'}\n\n"
+        f"<b>О себе:</b> {user.bio or '—'}\n"
+        f"<b>Интересы:</b> {format_interests(user.interests)}\n\n"
         f"📸 Фото: <b>{len(photos)}/{MAX_PHOTOS}</b>"
     )
     await message.answer(text, reply_markup=profile_actions_keyboard(has_photos=len(photos) > 0))
@@ -352,3 +355,81 @@ async def confirm_delete(callback: CallbackQuery):
     await callback.message.edit_reply_markup(reply_markup=None)
     await callback.message.answer("🗑 Анкета удалена. Напиши /start для создания новой.")
     await callback.answer("Удалено")
+
+
+# ========== РЕДАКТИРОВАНИЕ ИНТЕРЕСОВ ==========
+
+from src.keyboards.interests import interests_keyboard
+from src.services.interests import get_user_interests, INTERESTS
+
+
+@router.callback_query(F.data == "edit_interests")
+async def edit_interests_start(callback: CallbackQuery, state: FSMContext):
+    user = await get_user_by_tg(callback.from_user.id)
+    if not user:
+        return
+
+    current = get_user_interests(user.interests)
+    await state.update_data(interests_selected=current)
+
+    await callback.message.edit_reply_markup(reply_markup=None)
+    await callback.message.answer(
+        "🎯 <b>Твои интересы</b>\n\n"
+        f"Выбрано: <b>{len(current)}/5</b>\n\n"
+        "Нажимай на интересы — они будут отмечаться ✅.\n"
+        "Когда закончишь — нажми «💾 Сохранить».",
+        reply_markup=interests_keyboard(current),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("int_") & ~F.data.in_({"int_save"}))
+async def toggle_interest(callback: CallbackQuery, state: FSMContext):
+    key = callback.data[4:]  # убираем "int_"
+
+    if key not in INTERESTS:
+        await callback.answer("Неизвестный интерес")
+        return
+
+    data = await state.get_data()
+    selected = data.get("interests_selected", [])
+
+    if key in selected:
+        selected.remove(key)
+    else:
+        if len(selected) >= 5:
+            await callback.answer("Максимум 5 интересов", show_alert=True)
+            return
+        selected.append(key)
+
+    await state.update_data(interests_selected=selected)
+    await callback.message.edit_reply_markup(reply_markup=interests_keyboard(selected))
+    await callback.answer()
+
+
+@router.callback_query(F.data == "int_save")
+async def save_interests(callback: CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    selected = data.get("interests_selected", [])
+
+    user = await get_user_by_tg(callback.from_user.id)
+    if not user:
+        return
+
+    async with async_session() as session:
+        result = await session.execute(select(User).where(User.id == user.id))
+        db_user = result.scalar_one()
+        db_user.interests = ",".join(selected) if selected else None
+        await session.commit()
+
+    await state.update_data(interests_selected=None)
+    await callback.message.edit_reply_markup(reply_markup=None)
+    await callback.message.answer(
+        f"✅ <b>Интересы сохранены:</b> {len(selected)}/5\n\n"
+        "Теперь в анкетах других людей ты будешь видеть процент совместимости!",
+    )
+
+    user = await get_user_by_tg(callback.from_user.id)
+    photos = await get_user_photos(user.id)
+    await show_profile(callback.message, user, photos)
+    await callback.answer()

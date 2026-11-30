@@ -17,7 +17,6 @@ def profile_actions_keyboard(has_photos: bool = False) -> InlineKeyboardMarkup:
 
 
 def edit_profile_keyboard() -> InlineKeyboardMarkup:
-    """Кнопки редактирования."""
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
@@ -29,6 +28,7 @@ def edit_profile_keyboard() -> InlineKeyboardMarkup:
                 InlineKeyboardButton(text="О себе", callback_data="edit_bio"),
             ],
             [InlineKeyboardButton(text="Кого ищу", callback_data="edit_looking_for")],
+            [InlineKeyboardButton(text="🎯 Интересы", callback_data="edit_interests")],
             [InlineKeyboardButton(text="🔙 Назад", callback_data="back_to_profile")],
         ]
     )

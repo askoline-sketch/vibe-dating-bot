@@ -1,23 +1,15 @@
 import logging
 
 from aiogram import Router, F
-from aiogram.fsm.context import FSMContext
 from aiogram.types import Message, CallbackQuery
-from sqlalchemy import select, func, not_
+from sqlalchemy import select, func, not_, update
 
 from src.database.db import async_session
 from src.database.models import User, Photo, Like
-from src.services.matcher import (
-    find_next_candidate,
-    create_like,
-    get_user_matches,
-)
+from src.services.matcher import find_next_candidate, create_like, get_user_matches
 from src.services.limits import check_and_increment
-from src.keyboards.search import (
-    search_actions_keyboard,
-    matches_list_keyboard,
-    who_liked_keyboard,
-)
+from src.services.interests import calculate_match, format_interests
+from src.keyboards.search import search_actions_keyboard, matches_list_keyboard
 from src.keyboards.registration import main_menu_inline_keyboard
 from src.keyboards.subscription import premium_locked_keyboard
 
@@ -57,12 +49,22 @@ async def notify_match(bot, user: User, partner: User):
     await notify_user(bot, partner.tg_id, text_to_partner)
 
 
-async def show_candidate(message: Message, candidate: User, reply_markup=None):
+async def show_candidate(message: Message, candidate: User, viewer: User = None, reply_markup=None):
+    """Показать анкету кандидата с учётом совместимости по интересам."""
+    match_pct = 0
+    if viewer:
+        match_pct = calculate_match(viewer.interests, candidate.interests)
+
+    match_line = f"🎯 Совместимость: <b>{match_pct}%</b>\n" if match_pct > 0 else ""
+
     text = (
         f"👤 <b>{candidate.name}</b>, {candidate.age}\n"
-        f"📍 {candidate.city}\n\n"
+        f"📍 {candidate.city}\n"
+        f"{match_line}"
+        f"🎯 Интересы: {format_interests(candidate.interests)}\n\n"
         f"{candidate.bio or '—'}"
     )
+
     async with async_session() as session:
         result = await session.execute(
             select(Photo).where(Photo.user_id == candidate.id).order_by(Photo.position)
@@ -71,7 +73,8 @@ async def show_candidate(message: Message, candidate: User, reply_markup=None):
 
     if photos:
         await message.answer_photo(
-            photos[0].file_id, caption=text,
+            photos[0].file_id,
+            caption=text,
             reply_markup=reply_markup or search_actions_keyboard(),
         )
     else:
@@ -82,9 +85,7 @@ async def show_candidate(message: Message, candidate: User, reply_markup=None):
 
 
 @router.message(F.text == "🔍 Искать")
-async def start_search(message: Message, state: FSMContext = None, user_id: int = None):
-    if state:
-        await state.clear()
+async def start_search(message: Message, user_id: int = None):
     user_id = user_id or message.from_user.id
     user = await get_user_by_tg(user_id)
     if not user:
@@ -102,7 +103,7 @@ async def start_search(message: Message, state: FSMContext = None, user_id: int 
         return
 
     current_candidate[user_id] = candidate.id
-    await show_candidate(message, candidate)
+    await show_candidate(message, candidate, viewer=user)
 
 
 @router.callback_query(F.data.in_({"like", "superlike", "skip"}))
@@ -125,7 +126,20 @@ async def handle_action(callback: CallbackQuery, is_premium: bool = False):
     else:
         if not is_premium:
             if action == "superlike":
-                allowed, remaining = await check_and_increment(user.id, "superlikes", 1)
+                # Сначала пробуем списать бонусный суперлайк
+                if user.bonus_superlikes and user.bonus_superlikes > 0:
+                    async with async_session() as session:
+                        await session.execute(
+                            update(User)
+                            .where(User.id == user.id)
+                            .values(bonus_superlikes=User.bonus_superlikes - 1)
+                        )
+                        await session.commit()
+                    allowed = True
+                    remaining = user.bonus_superlikes - 1
+                else:
+                    allowed, remaining = await check_and_increment(user.id, "superlikes", 1)
+
                 if not allowed:
                     await callback.answer()
                     await callback.message.edit_reply_markup(reply_markup=None)
@@ -150,20 +164,17 @@ async def handle_action(callback: CallbackQuery, is_premium: bool = False):
         is_super = action == "superlike"
         async with async_session() as session:
             match, like_created = await create_like(
-                session, from_user_id=user.id,
-                to_user_id=candidate_id, is_super=is_super,
+                session, from_user_id=user.id, to_user_id=candidate_id, is_super=is_super
             )
-
-            result = await session.execute(
-                select(User).where(User.id == candidate_id)
-            )
+            result = await session.execute(select(User).where(User.id == candidate_id))
             partner = result.scalar_one_or_none()
 
             if like_created and not match and partner:
                 emoji = "💎" if is_super else "💜"
                 label = "суперлайк" if is_super else "лайк"
                 await notify_user(
-                    callback.bot, partner.tg_id,
+                    callback.bot,
+                    partner.tg_id,
                     f"{emoji} <b>У вас новый {label}!</b>\n\n"
                     f"<b>{user.name}</b>, {user.age} из {user.city} "
                     f"проявил(а) к вам интерес.\n\n"
@@ -177,9 +188,7 @@ async def handle_action(callback: CallbackQuery, is_premium: bool = False):
         elif like_created:
             emoji = "💎" if is_super else "❤️"
             if not is_premium:
-                await callback.message.answer(
-                    f"{emoji} Лайк отправлен (осталось: {remaining})"
-                )
+                await callback.message.answer(f"{emoji} Лайк отправлен (осталось: {remaining})")
             else:
                 await callback.message.answer(f"{emoji} Лайк отправлен!")
 
@@ -188,7 +197,7 @@ async def handle_action(callback: CallbackQuery, is_premium: bool = False):
 
     if next_candidate:
         current_candidate[callback.from_user.id] = next_candidate.id
-        await show_candidate(callback.message, next_candidate)
+        await show_candidate(callback.message, next_candidate, viewer=user)
     else:
         current_candidate.pop(callback.from_user.id, None)
         await callback.message.answer(
@@ -200,9 +209,7 @@ async def handle_action(callback: CallbackQuery, is_premium: bool = False):
 
 
 @router.message(F.text == "❤️ Мои матчи")
-async def my_matches(message: Message, state: FSMContext = None, user_id: int = None):
-    if state:
-        await state.clear()
+async def my_matches(message: Message, user_id: int = None):
     user_id = user_id or message.from_user.id
     user = await get_user_by_tg(user_id)
     if not user:
@@ -226,9 +233,7 @@ async def my_matches(message: Message, state: FSMContext = None, user_id: int = 
 
 
 @router.message(F.text == "💜 Мои лайки")
-async def show_who_liked_me(message: Message, state: FSMContext = None, user_id: int = None):
-    if state:
-        await state.clear()
+async def show_who_liked_me(message: Message, user_id: int = None):
     user_id = user_id or message.from_user.id
     user = await get_user_by_tg(user_id)
     if not user:
@@ -263,10 +268,10 @@ async def show_who_liked_me(message: Message, state: FSMContext = None, user_id:
     liked_me_index[user_id] = 0
 
     await message.answer(f"💜 Тебя лайкнули: <b>{len(candidates)}</b> чел.\nПоказываю по одному.")
-    await _show_next_liked_me(message.bot, message.chat.id, user_id)
+    await _show_next_liked_me(message.bot, message.chat.id, user_id, viewer=user)
 
 
-async def _show_next_liked_me(bot, chat_id: int, user_tg: int):
+async def _show_next_liked_me(bot, chat_id: int, user_tg: int, viewer: User = None):
     candidates = liked_me_list.get(user_tg, [])
     idx = liked_me_index.get(user_tg, 0)
 
@@ -283,10 +288,17 @@ async def _show_next_liked_me(bot, chat_id: int, user_tg: int):
     candidate = candidates[idx]
     liked_me_index[user_tg] = idx + 1
 
+    match_pct = 0
+    if viewer:
+        match_pct = calculate_match(viewer.interests, candidate.interests)
+    match_line = f"🎯 Совместимость: <b>{match_pct}%</b>\n" if match_pct > 0 else ""
+
     text = (
         f"💜 <b>Тебя лайкнул(а):</b>\n\n"
         f"👤 {candidate.name}, {candidate.age}\n"
-        f"📍 {candidate.city}\n\n"
+        f"📍 {candidate.city}\n"
+        f"{match_line}"
+        f"🎯 Интересы: {format_interests(candidate.interests)}\n\n"
         f"{candidate.bio or '—'}"
     )
 
@@ -296,6 +308,7 @@ async def _show_next_liked_me(bot, chat_id: int, user_tg: int):
         )
         photos = list(result.scalars().all())
 
+    from src.keyboards.search import who_liked_keyboard
     keyboard = who_liked_keyboard(candidate.id)
 
     if photos:
@@ -313,6 +326,7 @@ async def handle_like_back(callback: CallbackQuery, is_premium: bool = False):
 
     candidate_id = int(callback.data.split("_")[-1])
 
+    remaining = 0
     if not is_premium:
         allowed, remaining = await check_and_increment(user.id, "likes", 20)
         if not allowed:
@@ -331,23 +345,21 @@ async def handle_like_back(callback: CallbackQuery, is_premium: bool = False):
     else:
         await callback.answer("💜 Лайк отправлен")
 
-    await _show_next_liked_me(callback.bot, callback.message.chat.id, callback.from_user.id)
+    await _show_next_liked_me(callback.bot, callback.message.chat.id, callback.from_user.id, viewer=user)
 
 
 @router.callback_query(F.data == "next_liked_me")
 async def handle_next_liked(callback: CallbackQuery):
+    user = await get_user_by_tg(callback.from_user.id)
+    if not user:
+        return
     await callback.message.edit_reply_markup(reply_markup=None)
-    await _show_next_liked_me(callback.bot, callback.message.chat.id, callback.from_user.id)
+    await _show_next_liked_me(callback.bot, callback.message.chat.id, callback.from_user.id, viewer=user)
     await callback.answer()
 
 
 @router.callback_query(F.data == "back_to_menu")
-async def back_to_menu(callback: CallbackQuery, state: FSMContext = None):
-    if state:
-        await state.clear()
+async def back_to_menu(callback: CallbackQuery):
     await callback.message.edit_reply_markup(reply_markup=None)
-    await callback.message.answer(
-        "🏠 <b>Главное меню</b>\n\nВыбери действие:",
-        reply_markup=main_menu_inline_keyboard(),
-    )
+    await callback.message.answer("Главное меню:", reply_markup=main_menu_inline_keyboard())
     await callback.answer()
