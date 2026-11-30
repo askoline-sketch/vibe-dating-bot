@@ -1,6 +1,7 @@
 import logging
 
 from aiogram import Router, F
+from aiogram.fsm.context import FSMContext
 from aiogram.types import Message, CallbackQuery
 from sqlalchemy import select, func, not_, update
 
@@ -85,7 +86,9 @@ async def show_candidate(message: Message, candidate: User, viewer: User = None,
 
 
 @router.message(F.text == "🔍 Искать")
-async def start_search(message: Message, user_id: int = None):
+async def start_search(message: Message, state: FSMContext = None, user_id: int = None):
+    if state:
+        await state.clear()
     user_id = user_id or message.from_user.id
     user = await get_user_by_tg(user_id)
     if not user:
@@ -209,7 +212,9 @@ async def handle_action(callback: CallbackQuery, is_premium: bool = False):
 
 
 @router.message(F.text == "❤️ Мои матчи")
-async def my_matches(message: Message, user_id: int = None):
+async def my_matches(message: Message, state: FSMContext = None, user_id: int = None):
+    if state:
+        await state.clear()
     user_id = user_id or message.from_user.id
     user = await get_user_by_tg(user_id)
     if not user:
@@ -233,7 +238,9 @@ async def my_matches(message: Message, user_id: int = None):
 
 
 @router.message(F.text == "💜 Мои лайки")
-async def show_who_liked_me(message: Message, user_id: int = None):
+async def show_who_liked_me(message: Message, state: FSMContext = None, user_id: int = None):
+    if state:
+        await state.clear()
     user_id = user_id or message.from_user.id
     user = await get_user_by_tg(user_id)
     if not user:
