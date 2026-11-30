@@ -1,6 +1,6 @@
-from datetime import datetime
+from datetime import datetime, date
 from sqlalchemy import (
-    BigInteger, String, Integer, Boolean, DateTime, ForeignKey, Text
+    BigInteger, String, Integer, Boolean, DateTime, Date, ForeignKey, Text
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -24,6 +24,8 @@ class User(Base):
     last_seen: Mapped[datetime] = mapped_column(
         DateTime, default=datetime.utcnow, nullable=True
     )
+    daily_question_date: Mapped[date] = mapped_column(Date, nullable=True)
+    daily_question_answer: Mapped[str] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
     photos = relationship('Photo', back_populates='user', cascade='all, delete-orphan')
@@ -84,7 +86,8 @@ class Message(Base):
     user_message_id: Mapped[int] = mapped_column(BigInteger, nullable=True)
     partner_message_id: Mapped[int] = mapped_column(BigInteger, nullable=True)
     is_deleted: Mapped[bool] = mapped_column(Boolean, default=False, server_default='false')
-
+    media_type: Mapped[str] = mapped_column(String(20), nullable=True)  # 'photo', 'voice', 'video_note'
+    media_file_id: Mapped[str] = mapped_column(String(255), nullable=True)
 
 class Subscription(Base):
     __tablename__ = 'subscriptions'

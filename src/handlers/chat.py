@@ -343,3 +343,81 @@ async def delete_message(callback: CallbackQuery, state: FSMContext):
 
     await callback.message.edit_text("🗑 Сообщение удалено")
     await callback.answer()
+
+# ========== ОТПРАВКА ФОТО / ГОЛОСОВЫХ В ЧАТЕ ==========
+
+async def _relay_media(message: Message, state: FSMContext, media_type: str, file_id: str, caption: str = ""):
+    data = await state.get_data()
+    partner_tg_id = data.get("partner_tg_id")
+    match_id = data.get("match_id")
+
+    if not partner_tg_id or not match_id:
+        await message.answer("❌ Ошибка: чат не найден.")
+        return
+
+    user = await get_user_by_tg(message.from_user.id)
+    if not user:
+        return
+
+    # Сохраняем в БД
+    async with async_session() as session:
+        msg = Msg(
+            match_id=match_id,
+            from_user_id=user.id,
+            text=caption or f"[{media_type}]",
+            media_type=media_type,
+            media_file_id=file_id,
+            user_message_id=message.message_id,
+        )
+        session.add(msg)
+        await session.commit()
+        msg_id = msg.id
+
+    # Пересылаем партнёру
+    try:
+        if media_type == "photo":
+            sent = await message.bot.send_photo(
+                partner_tg_id, file_id,
+                caption=f"💬 <b>{user.name}:</b> {caption}".strip(),
+                reply_markup=in_chat_keyboard(partner_id=user.tg_id),
+            )
+        elif media_type == "voice":
+            sent = await message.bot.send_voice(
+                partner_tg_id, file_id,
+                caption=f"💬 <b>{user.name}</b> отправил(а) голосовое",
+                reply_markup=in_chat_keyboard(partner_id=user.tg_id),
+            )
+        elif media_type == "video_note":
+            sent = await message.bot.send_video_note(
+                partner_tg_id, file_id,
+                reply_markup=in_chat_keyboard(partner_id=user.tg_id),
+            )
+        else:
+            return
+
+        async with async_session() as session:
+            result = await session.execute(select(Msg).where(Msg.id == msg_id))
+            m = result.scalar_one()
+            m.partner_message_id = sent.message_id
+            await session.commit()
+    except Exception as e:
+        logger.error(f"Ошибка пересылки медиа: {e}")
+        await message.answer("⚠️ Не удалось доставить.")
+        return
+
+    await message.answer("✅ Отправлено", reply_markup=message_actions_keyboard(msg_id))
+
+
+@router.message(ChatState.in_chat, F.photo)
+async def relay_photo(message: Message, state: FSMContext):
+    await _relay_media(message, state, "photo", message.photo[-1].file_id, message.caption or "")
+
+
+@router.message(ChatState.in_chat, F.voice)
+async def relay_voice(message: Message, state: FSMContext):
+    await _relay_media(message, state, "voice", message.voice.file_id)
+
+
+@router.message(ChatState.in_chat, F.video_note)
+async def relay_video_note(message: Message, state: FSMContext):
+    await _relay_media(message, state, "video_note", message.video_note.file_id)

@@ -15,6 +15,7 @@ from src.handlers import (
 from src.middlewares.subscription import SubscriptionMiddleware
 from src.middlewares.ban import BanMiddleware
 from src.middlewares.last_seen import LastSeenMiddleware
+from src.middlewares.daily_question import DailyQuestionMiddleware
 
 logging.basicConfig(
     level=logging.INFO,
@@ -40,8 +41,9 @@ async def main():
     # Middlewares (порядок важен: сначала бан, потом подписка)
     dp.message.middleware(BanMiddleware())
     dp.callback_query.middleware(BanMiddleware())
-    dp.message.middleware(LastSeenMiddleware())  # <-- НОВОЕ
-    dp.callback_query.middleware(LastSeenMiddleware())  # <-- НОВОЕ
+    dp.message.middleware(LastSeenMiddleware())
+    dp.message.middleware(DailyQuestionMiddleware())
+    dp.callback_query.middleware(LastSeenMiddleware())
     dp.message.middleware(SubscriptionMiddleware())
     dp.callback_query.middleware(SubscriptionMiddleware())
 
