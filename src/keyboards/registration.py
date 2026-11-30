@@ -6,6 +6,20 @@ from aiogram.types import (
 )
 
 
+def main_menu_keyboard() -> ReplyKeyboardMarkup:
+    """Постоянное меню под полем ввода."""
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [KeyboardButton(text="🔍 Искать"), KeyboardButton(text="👤 Моя анкета")],
+            [KeyboardButton(text="❤️ Мои матчи"), KeyboardButton(text="💜 Мои лайки")],
+            [KeyboardButton(text="👀 Мои просмотры"), KeyboardButton(text="📊 Статистика")],
+            [KeyboardButton(text="🎁 Пригласить друга"), KeyboardButton(text="💎 Подписка")],
+            [KeyboardButton(text="🆘 Техподдержка")],
+        ],
+        resize_keyboard=True,
+    )
+
+
 def gender_keyboard() -> ReplyKeyboardMarkup:
     """Клавиатура выбора пола."""
     return ReplyKeyboardMarkup(

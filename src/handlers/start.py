@@ -16,6 +16,7 @@ from src.keyboards.registration import (
     skip_keyboard,
     confirm_keyboard,
     main_menu_inline_keyboard,
+    main_menu_keyboard,
 )
 
 logger = logging.getLogger(__name__)
@@ -40,11 +41,9 @@ async def cmd_start_deeplink(message: Message, command: CommandObject, state: FS
     ref = command.args or "direct"
     referred_by = None
 
-    # Если параметр начинается на "ref_" — это реферальная ссылка
     if ref.startswith("ref_"):
         try:
             referred_by = int(ref[4:])
-            # Защита от самореферала
             if referred_by == message.from_user.id:
                 referred_by = None
                 referral_source = "direct"
@@ -74,11 +73,11 @@ async def _handle_start(message: Message, state: FSMContext, referral_source: st
         )
         user = result.scalar_one_or_none()
 
-    # Существующий пользователь — короткое приветствие + меню
+    # Существующий пользователь — приветствие + меню
     if user:
         await message.answer(
             f"С возвращением, <b>{user.name}</b>! 💜",
-            reply_markup=ReplyKeyboardRemove(),
+            reply_markup=main_menu_keyboard(),
         )
         await message.answer(
             "Твоя анкета на месте. Что будем делать?",
@@ -280,10 +279,8 @@ async def confirm_profile(callback: CallbackQuery, state: FSMContext):
             referrer = referrer_result.scalar_one_or_none()
 
             if referrer:
-                # +5 суперлайков рефереру
                 referrer.bonus_superlikes = (referrer.bonus_superlikes or 0) + 5
 
-                # Приглашённому — 3 дня Premium
                 new_sub = Subscription(
                     user_id=new_user_id,
                     plan="referral_bonus",
@@ -292,7 +289,6 @@ async def confirm_profile(callback: CallbackQuery, state: FSMContext):
                 session.add(new_sub)
                 await session.commit()
 
-                # Уведомляем реферера
                 try:
                     await callback.bot.send_message(
                         referrer.tg_id,
@@ -307,7 +303,7 @@ async def confirm_profile(callback: CallbackQuery, state: FSMContext):
         "✅ <b>Анкета создана!</b>\n\n"
         "Теперь ты можешь искать людей, лайкать их и общаться. Удачи! 🍀\n\n"
         "💡 <b>Совет:</b> загрузи 1–3 фото — анкеты с фото смотрят в 5 раз чаще.",
-        reply_markup=ReplyKeyboardRemove(),
+        reply_markup=main_menu_keyboard(),
     )
     await callback.message.answer(
         "🏠 <b>Главное меню:</b>",

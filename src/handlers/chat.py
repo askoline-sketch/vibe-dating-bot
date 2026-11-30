@@ -15,6 +15,7 @@ from src.keyboards.chat import (
     edit_cancel_keyboard,
 )
 from src.keyboards.registration import main_menu_inline_keyboard
+from src.keyboards.registration import main_menu_keyboard
 
 logger = logging.getLogger(__name__)
 router = Router()
@@ -118,7 +119,11 @@ async def leave_chat(callback: CallbackQuery, state: FSMContext):
     await callback.message.edit_reply_markup(reply_markup=None)
     await callback.message.answer(
         "Ты вышел из чата.",
-        reply_markup=main_menu_inline_keyboard(),
+        reply_markup=main_menu_keyboard(),  # <-- Reply
+    )
+    await callback.message.answer(
+        "🏠 <b>Главное меню:</b>",
+        reply_markup=main_menu_inline_keyboard(),  # <-- Inline
     )
     await callback.answer()
 

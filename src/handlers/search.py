@@ -13,6 +13,7 @@ from src.services.interests import calculate_match, format_interests
 from src.keyboards.search import search_actions_keyboard, matches_list_keyboard
 from src.keyboards.registration import main_menu_inline_keyboard
 from src.keyboards.subscription import premium_locked_keyboard
+from src.keyboards.registration import main_menu_keyboard
 
 logger = logging.getLogger(__name__)
 router = Router()
@@ -366,7 +367,16 @@ async def handle_next_liked(callback: CallbackQuery):
 
 
 @router.callback_query(F.data == "back_to_menu")
-async def back_to_menu(callback: CallbackQuery):
+async def back_to_menu(callback: CallbackQuery, state: FSMContext = None):
+    if state:
+        await state.clear()
     await callback.message.edit_reply_markup(reply_markup=None)
-    await callback.message.answer("Главное меню:", reply_markup=main_menu_inline_keyboard())
+    await callback.message.answer(
+        "🏠 <b>Главное меню</b>",
+        reply_markup=main_menu_keyboard(),  # <-- Reply
+    )
+    await callback.message.answer(
+        "Выбери действие:",
+        reply_markup=main_menu_inline_keyboard(),  # <-- Inline
+    )
     await callback.answer()

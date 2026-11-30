@@ -10,6 +10,7 @@ from src.database.db import async_session
 from src.database.models import User
 from src.keyboards.registration import main_menu_inline_keyboard
 from src.keyboards.support import support_cancel_keyboard
+from src.keyboards.registration import main_menu_keyboard
 
 logger = logging.getLogger(__name__)
 router = Router()
@@ -41,6 +42,10 @@ async def cancel_support(callback: CallbackQuery, state: FSMContext = None):
     await callback.message.edit_reply_markup(reply_markup=None)
     await callback.message.answer(
         "Главное меню:",
+        reply_markup=main_menu_keyboard(),
+    )
+    await callback.message.answer(
+        "Выбери действие:",
         reply_markup=main_menu_inline_keyboard(),
     )
     await callback.answer()
