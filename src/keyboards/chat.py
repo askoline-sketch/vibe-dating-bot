@@ -1,6 +1,19 @@
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
 
+# Список готовых фраз
+QUICK_REPLIES = [
+    "👋 Привет",
+    "Как дела?",
+    "Что делаешь?",
+    "Расскажи о себе",
+    "Как прошёл день?",
+    "Давай встретимся?",
+    "Какие планы на выходные?",
+    "Интересный у тебя профиль",
+]
+
+
 def in_chat_keyboard(partner_id: int = 0) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
@@ -8,9 +21,27 @@ def in_chat_keyboard(partner_id: int = 0) -> InlineKeyboardMarkup:
                 InlineKeyboardButton(text="🎁 Подарить", callback_data="send_gift"),
                 InlineKeyboardButton(text="⚠️ Жалоба", callback_data=f"report_{partner_id}"),
             ],
-            [InlineKeyboardButton(text="🚪 Выйти из чата", callback_data="leave_chat")],
+            [
+                InlineKeyboardButton(text="⚡ Быстрые ответы", callback_data="quick_replies"),
+                InlineKeyboardButton(text="🚪 Выйти", callback_data="leave_chat"),
+            ],
         ]
     )
+
+
+def quick_replies_keyboard() -> InlineKeyboardMarkup:
+    """Клавиатура с готовыми фразами."""
+    buttons = []
+    for i in range(0, len(QUICK_REPLIES), 2):
+        row = []
+        for j, text in enumerate(QUICK_REPLIES[i:i + 2], start=i):
+            row.append(InlineKeyboardButton(
+                text=text,
+                callback_data=f"qr_{j}",
+            ))
+        buttons.append(row)
+    buttons.append([InlineKeyboardButton(text="🔙 Назад в чат", callback_data="back_to_chat")])
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
 def message_actions_keyboard(msg_id: int) -> InlineKeyboardMarkup:

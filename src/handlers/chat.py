@@ -11,11 +11,12 @@ from src.database.db import async_session
 from src.database.models import User, Match, Message as Msg
 from src.keyboards.chat import (
     in_chat_keyboard,
+    quick_replies_keyboard,
     message_actions_keyboard,
     edit_cancel_keyboard,
+    QUICK_REPLIES,
 )
 from src.keyboards.registration import main_menu_inline_keyboard
-from src.keyboards.registration import main_menu_keyboard
 
 logger = logging.getLogger(__name__)
 router = Router()
@@ -27,14 +28,13 @@ class ChatState(StatesGroup):
 
 
 MENU_BUTTONS = {
-    "🔍 Искать", "👤 Моя анкета", "❤️ Мои матчи",
-    "💜 Мои лайки", "👀 Мои просмотры", "📊 Статистика",
+    "🔍 Искать", "👤 Моя анкета", "❤️ Мои матчи", "💜 Мои лайки",
+    "👀 Мои просмотры", "📊 Статистика", "🎁 Пригласить друга",
     "💎 Подписка", "🆘 Техподдержка",
 }
 
 
 def format_last_seen(dt) -> str:
-    """Человекочитаемый формат последней активности."""
     if not dt:
         return "давно"
     delta = datetime.utcnow() - dt
@@ -72,6 +72,51 @@ async def get_partner(match: Match, my_user_id: int) -> User | None:
         return result.scalar_one_or_none()
 
 
+# ========== ОТПРАВКА ТЕКСТА В ЧАТ (общая логика) ==========
+
+async def _deliver_text(bot, user: User, partner_tg_id: int, match_id: int,
+                       text: str, user_message_id: int | None = None,
+                       is_premium: bool = False):
+    """
+    Сохраняет сообщение в БД и пересылает партнёру.
+    Возвращает (success: bool, msg_id: int | None, remaining: int, error: str | None)
+    """
+    remaining = 0
+    if not is_premium:
+        from src.services.limits import check_and_increment
+        allowed, remaining = await check_and_increment(user.id, "messages", 50)
+        if not allowed:
+            return False, None, 0, "limit"
+
+    async with async_session() as session:
+        msg = Msg(
+            match_id=match_id,
+            from_user_id=user.id,
+            text=text[:1000],
+            user_message_id=user_message_id,
+        )
+        session.add(msg)
+        await session.commit()
+        msg_id = msg.id
+
+    try:
+        sent = await bot.send_message(
+            chat_id=partner_tg_id,
+            text=f"💬 <b>{user.name}:</b>\n{text}",
+            reply_markup=in_chat_keyboard(partner_id=user.tg_id),
+        )
+        async with async_session() as session:
+            result = await session.execute(select(Msg).where(Msg.id == msg_id))
+            m = result.scalar_one()
+            m.partner_message_id = sent.message_id
+            await session.commit()
+    except Exception as e:
+        logger.error(f"Ошибка отправки: {e}")
+        return False, msg_id, 0, "network"
+
+    return True, msg_id, remaining, None
+
+
 # ========== ОТКРЫТИЕ И ВЫХОД ИЗ ЧАТА ==========
 
 @router.callback_query(F.data.startswith("open_match_"))
@@ -100,14 +145,12 @@ async def open_match(callback: CallbackQuery, state: FSMContext):
     await state.update_data(match_id=match_id, partner_tg_id=partner.tg_id)
     await state.set_state(ChatState.in_chat)
 
-    last_seen_text = format_last_seen(partner.last_seen)
-
     await callback.message.edit_reply_markup(reply_markup=None)
     await callback.message.answer(
         f"💬 <b>Чат с {partner.name}</b>\n"
-        f"👤 {last_seen_text}\n\n"
+        f"👤 {format_last_seen(partner.last_seen)}\n\n"
         f"Отправь сообщение — я перешлю его собеседнику.\n"
-        f"Лимит бесплатных сообщений: <b>50 в день</b>.",
+        f"Можно нажать «⚡ Быстрые ответы», чтобы не думать над первым сообщением.",
         reply_markup=in_chat_keyboard(partner_id=partner.tg_id),
     )
     await callback.answer()
@@ -119,16 +162,96 @@ async def leave_chat(callback: CallbackQuery, state: FSMContext):
     await callback.message.edit_reply_markup(reply_markup=None)
     await callback.message.answer(
         "Ты вышел из чата.",
-        reply_markup=main_menu_keyboard(),  # <-- Reply
-    )
-    await callback.message.answer(
-        "🏠 <b>Главное меню:</b>",
-        reply_markup=main_menu_inline_keyboard(),  # <-- Inline
+        reply_markup=main_menu_inline_keyboard(),
     )
     await callback.answer()
 
 
-# ========== ПЕРЕСЫЛКА СООБЩЕНИЙ ==========
+@router.callback_query(F.data == "back_to_chat")
+async def back_to_chat(callback: CallbackQuery, state: FSMContext):
+    """Вернуться из быстрых ответов обратно в чат."""
+    data = await state.get_data()
+    partner_tg_id = data.get("partner_tg_id")
+
+    if not partner_tg_id:
+        await callback.answer("Чат потерян, зайди заново", show_alert=True)
+        return
+
+    await callback.message.edit_reply_markup(
+        reply_markup=in_chat_keyboard(partner_id=partner_tg_id)
+    )
+    await callback.answer()
+
+
+# ========== БЫСТРЫЕ ОТВЕТЫ ==========
+
+@router.callback_query(F.data == "quick_replies")
+async def show_quick_replies(callback: CallbackQuery, state: FSMContext):
+    """Показать список готовых фраз."""
+    await callback.message.edit_reply_markup(reply_markup=quick_replies_keyboard())
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("qr_"))
+async def send_quick_reply(callback: CallbackQuery, state: FSMContext, is_premium: bool = False):
+    """Отправить готовую фразу собеседнику."""
+    try:
+        idx = int(callback.data.split("_")[1])
+    except (ValueError, IndexError):
+        await callback.answer("Неизвестная фраза", show_alert=True)
+        return
+
+    if idx < 0 or idx >= len(QUICK_REPLIES):
+        await callback.answer("Фраза не найдена", show_alert=True)
+        return
+
+    text = QUICK_REPLIES[idx]
+
+    data = await state.get_data()
+    partner_tg_id = data.get("partner_tg_id")
+    match_id = data.get("match_id")
+
+    if not partner_tg_id or not match_id:
+        await callback.answer("Чат потерян, зайди заново", show_alert=True)
+        return
+
+    user = await get_user_by_tg(callback.from_user.id)
+    if not user:
+        await callback.answer("Ошибка", show_alert=True)
+        return
+
+    success, msg_id, remaining, error = await _deliver_text(
+        callback.bot, user, partner_tg_id, match_id, text,
+        user_message_id=callback.message.message_id,
+        is_premium=is_premium,
+    )
+
+    if not success:
+        await callback.message.edit_reply_markup(reply_markup=None)
+        if error == "limit":
+            from src.keyboards.subscription import premium_locked_keyboard
+            await callback.message.answer(
+                "❌ Лимит <b>50 сообщений в день</b> исчерпан.\n\n"
+                "Оформи Premium для безлимитного общения!",
+                reply_markup=premium_locked_keyboard(),
+            )
+        else:
+            await callback.message.answer("⚠️ Не удалось доставить.")
+        await callback.answer()
+        return
+
+    # Успех — возвращаем клавиатуру чата
+    await callback.message.edit_reply_markup(
+        reply_markup=in_chat_keyboard(partner_id=partner_tg_id)
+    )
+    text_reply = f"✅ Отправлено: {text}"
+    if not is_premium:
+        text_reply += f" (осталось: {remaining})"
+    await callback.message.answer(text_reply)
+    await callback.answer()
+
+
+# ========== ПЕРЕСЫЛКА ТЕКСТОВЫХ СООБЩЕНИЙ ==========
 
 @router.message(ChatState.in_chat, F.text, ~F.text.in_(MENU_BUTTONS))
 async def relay_message(message: Message, state: FSMContext, is_premium: bool = False):
@@ -147,50 +270,103 @@ async def relay_message(message: Message, state: FSMContext, is_premium: bool = 
         await state.clear()
         return
 
-    remaining = 0
-    if not is_premium:
-        from src.services.limits import check_and_increment
-        from src.keyboards.subscription import premium_locked_keyboard
-        allowed, remaining = await check_and_increment(user.id, "messages", 50)
-        if not allowed:
+    success, msg_id, remaining, error = await _deliver_text(
+        message.bot, user, partner_tg_id, match_id, message.text,
+        user_message_id=message.message_id,
+        is_premium=is_premium,
+    )
+
+    if not success:
+        if error == "limit":
+            from src.keyboards.subscription import premium_locked_keyboard
             await message.answer(
                 "❌ Лимит <b>50 сообщений в день</b> исчерпан.\n\n"
                 "Оформи Premium для безлимитного общения!",
                 reply_markup=premium_locked_keyboard(),
             )
-            return
+        else:
+            await message.answer("⚠️ Не удалось доставить.")
+        return
 
-    # Сохраняем в БД
+    text = f"✅ Отправлено (осталось: {remaining})" if not is_premium else "✅ Отправлено"
+    await message.answer(text, reply_markup=message_actions_keyboard(msg_id))
+
+
+# ========== ФОТО / ГОЛОСОВЫЕ / КРУЖКИ ==========
+
+async def _relay_media(message: Message, state: FSMContext, media_type: str, file_id: str, caption: str = ""):
+    data = await state.get_data()
+    partner_tg_id = data.get("partner_tg_id")
+    match_id = data.get("match_id")
+
+    if not partner_tg_id or not match_id:
+        await message.answer("❌ Ошибка: чат не найден.")
+        return
+
+    user = await get_user_by_tg(message.from_user.id)
+    if not user:
+        return
+
     async with async_session() as session:
         msg = Msg(
             match_id=match_id,
             from_user_id=user.id,
-            text=message.text[:1000],
+            text=caption or f"[{media_type}]",
+            media_type=media_type,
+            media_file_id=file_id,
             user_message_id=message.message_id,
         )
         session.add(msg)
         await session.commit()
         msg_id = msg.id
 
-    # Пересылаем партнёру
     try:
-        sent = await message.bot.send_message(
-            chat_id=partner_tg_id,
-            text=f"💬 <b>{user.name}:</b>\n{message.text}",
-            reply_markup=in_chat_keyboard(partner_id=user.tg_id),
-        )
+        if media_type == "photo":
+            sent = await message.bot.send_photo(
+                partner_tg_id, file_id,
+                caption=f"💬 <b>{user.name}:</b> {caption}".strip(),
+                reply_markup=in_chat_keyboard(partner_id=user.tg_id),
+            )
+        elif media_type == "voice":
+            sent = await message.bot.send_voice(
+                partner_tg_id, file_id,
+                caption=f"💬 <b>{user.name}</b> отправил(а) голосовое",
+                reply_markup=in_chat_keyboard(partner_id=user.tg_id),
+            )
+        elif media_type == "video_note":
+            sent = await message.bot.send_video_note(
+                partner_tg_id, file_id,
+                reply_markup=in_chat_keyboard(partner_id=user.tg_id),
+            )
+        else:
+            return
+
         async with async_session() as session:
             result = await session.execute(select(Msg).where(Msg.id == msg_id))
             m = result.scalar_one()
             m.partner_message_id = sent.message_id
             await session.commit()
     except Exception as e:
-        logger.error(f"Ошибка отправки: {e}")
+        logger.error(f"Ошибка пересылки медиа: {e}")
         await message.answer("⚠️ Не удалось доставить.")
         return
 
-    text = f"✅ Отправлено (осталось: {remaining})" if not is_premium else "✅ Отправлено"
-    await message.answer(text, reply_markup=message_actions_keyboard(msg_id))
+    await message.answer("✅ Отправлено", reply_markup=message_actions_keyboard(msg_id))
+
+
+@router.message(ChatState.in_chat, F.photo)
+async def relay_photo(message: Message, state: FSMContext):
+    await _relay_media(message, state, "photo", message.photo[-1].file_id, message.caption or "")
+
+
+@router.message(ChatState.in_chat, F.voice)
+async def relay_voice(message: Message, state: FSMContext):
+    await _relay_media(message, state, "voice", message.voice.file_id)
+
+
+@router.message(ChatState.in_chat, F.video_note)
+async def relay_video_note(message: Message, state: FSMContext):
+    await _relay_media(message, state, "video_note", message.video_note.file_id)
 
 
 # ========== РЕДАКТИРОВАНИЕ ==========
@@ -263,7 +439,6 @@ async def edit_message_save(message: Message, state: FSMContext):
         match_id = msg.match_id
         await session.commit()
 
-    # Редактируем у партнёра
     if partner_message_id:
         match = await get_match_by_id(match_id)
         partner = await get_partner(match, user.id) if match else None
@@ -348,81 +523,3 @@ async def delete_message(callback: CallbackQuery, state: FSMContext):
 
     await callback.message.edit_text("🗑 Сообщение удалено")
     await callback.answer()
-
-# ========== ОТПРАВКА ФОТО / ГОЛОСОВЫХ В ЧАТЕ ==========
-
-async def _relay_media(message: Message, state: FSMContext, media_type: str, file_id: str, caption: str = ""):
-    data = await state.get_data()
-    partner_tg_id = data.get("partner_tg_id")
-    match_id = data.get("match_id")
-
-    if not partner_tg_id or not match_id:
-        await message.answer("❌ Ошибка: чат не найден.")
-        return
-
-    user = await get_user_by_tg(message.from_user.id)
-    if not user:
-        return
-
-    # Сохраняем в БД
-    async with async_session() as session:
-        msg = Msg(
-            match_id=match_id,
-            from_user_id=user.id,
-            text=caption or f"[{media_type}]",
-            media_type=media_type,
-            media_file_id=file_id,
-            user_message_id=message.message_id,
-        )
-        session.add(msg)
-        await session.commit()
-        msg_id = msg.id
-
-    # Пересылаем партнёру
-    try:
-        if media_type == "photo":
-            sent = await message.bot.send_photo(
-                partner_tg_id, file_id,
-                caption=f"💬 <b>{user.name}:</b> {caption}".strip(),
-                reply_markup=in_chat_keyboard(partner_id=user.tg_id),
-            )
-        elif media_type == "voice":
-            sent = await message.bot.send_voice(
-                partner_tg_id, file_id,
-                caption=f"💬 <b>{user.name}</b> отправил(а) голосовое",
-                reply_markup=in_chat_keyboard(partner_id=user.tg_id),
-            )
-        elif media_type == "video_note":
-            sent = await message.bot.send_video_note(
-                partner_tg_id, file_id,
-                reply_markup=in_chat_keyboard(partner_id=user.tg_id),
-            )
-        else:
-            return
-
-        async with async_session() as session:
-            result = await session.execute(select(Msg).where(Msg.id == msg_id))
-            m = result.scalar_one()
-            m.partner_message_id = sent.message_id
-            await session.commit()
-    except Exception as e:
-        logger.error(f"Ошибка пересылки медиа: {e}")
-        await message.answer("⚠️ Не удалось доставить.")
-        return
-
-    await message.answer("✅ Отправлено", reply_markup=message_actions_keyboard(msg_id))
-
-
-@router.message(ChatState.in_chat, F.photo)
-async def relay_photo(message: Message, state: FSMContext):
-    await _relay_media(message, state, "photo", message.photo[-1].file_id, message.caption or "")
-
-
-@router.message(ChatState.in_chat, F.voice)
-async def relay_voice(message: Message, state: FSMContext):
-    await _relay_media(message, state, "voice", message.voice.file_id)
-
-
-@router.message(ChatState.in_chat, F.video_note)
-async def relay_video_note(message: Message, state: FSMContext):
-    await _relay_media(message, state, "video_note", message.video_note.file_id)
