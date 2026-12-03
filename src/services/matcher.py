@@ -6,7 +6,7 @@ from src.database.models import User, Like, Match, View
 
 
 async def save_or_touch_view(session: AsyncSession, from_user_id: int, to_user_id: int):
-    """Сохранить просмотр. Если уже есть — обновить время (для цикличного показа)."""
+    """Сохранить просмотр. Если уже есть — обновить время."""
     existing = await session.execute(
         select(View).where(
             and_(View.from_user_id == from_user_id, View.to_user_id == to_user_id)
@@ -21,7 +21,7 @@ async def save_or_touch_view(session: AsyncSession, from_user_id: int, to_user_i
 
 
 def _base_filters(user: User):
-    """Базовые фильтры: не он сам, активен, пол, не лайкнут, не просмотрен."""
+    """Базовые фильтры для НОВЫХ анкет."""
     if user.looking_for == "any":
         gender_filter = User.gender.in_(["male", "female"])
     else:
@@ -33,7 +33,7 @@ def _base_filters(user: User):
     return and_(
         User.id != user.id,
         User.is_active == True,
-        User.is_banned == False,
+        or_(User.is_banned == False, User.is_banned.is_(None)),
         gender_filter,
         not_(User.id.in_(liked_subq)),
         not_(User.id.in_(viewed_subq)),
@@ -41,12 +41,7 @@ def _base_filters(user: User):
 
 
 async def _find_unseen_candidate(session: AsyncSession, user: User) -> User | None:
-    """
-    Поэтапный поиск:
-    1. Город + возраст (±5)
-    2. Возраст (±10), без города
-    3. Только пол (игнорируем возраст и город)
-    """
+    """Поэтапный поиск новых анкет."""
     base = _base_filters(user)
 
     # Этап 1: город + возраст (±5)
@@ -91,14 +86,25 @@ async def _find_unseen_candidate(session: AsyncSession, user: User) -> User | No
 
 
 async def _find_longest_unviewed(session: AsyncSession, user: User) -> User | None:
-    """Цикличный показ: кто был просмотрен давно (если новых нет)."""
-    base = _base_filters(user)
+    """Цикличный показ: кто был просмотрен давно (БЕЗ фильтра viewed_subq)."""
+    if user.looking_for == "any":
+        gender_filter = User.gender.in_(["male", "female"])
+    else:
+        gender_filter = User.gender == user.looking_for
+
+    liked_subq = select(Like.to_user_id).where(Like.from_user_id == user.id)
 
     stmt = (
         select(User)
         .join(View, View.to_user_id == User.id)
         .where(View.from_user_id == user.id)
-        .where(base)
+        .where(and_(
+            User.id != user.id,
+            User.is_active == True,
+            or_(User.is_banned == False, User.is_banned.is_(None)),
+            gender_filter,
+            not_(User.id.in_(liked_subq)),
+        ))
         .order_by(View.created_at.asc())
         .limit(1)
     )
@@ -107,11 +113,7 @@ async def _find_longest_unviewed(session: AsyncSession, user: User) -> User | No
 
 
 async def find_next_candidate(session: AsyncSession, user: User) -> User | None:
-    """
-    Найти следующего:
-    1. Сначала — новых (прогрессивный поиск).
-    2. Если нет — тех, кого видел давно (цикл).
-    """
+    """Сначала новые, если нет — давно просмотренные."""
     candidate = await _find_unseen_candidate(session, user)
 
     if candidate is None:
