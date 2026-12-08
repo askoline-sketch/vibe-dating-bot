@@ -271,6 +271,13 @@ async def confirm_profile(callback: CallbackQuery, state: FSMContext):
         await session.commit()
         new_user_id = user.id
 
+        # Проверка достижений (регистрация)
+        from src.services.achievements import check_all
+        async with async_session() as s:
+            u = (await s.execute(select(User).where(User.tg_id == callback.from_user.id))).scalar_one_or_none()
+            if u:
+                await check_all(callback.bot, u.id, s)
+
         # Начисление бонусов рефереру
         if referred_by:
             referrer_result = await session.execute(

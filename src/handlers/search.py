@@ -30,6 +30,14 @@ async def get_user_by_tg(tg_id: int) -> User | None:
 
 
 async def notify_user(bot, tg_id: int, text: str):
+    # Проверка настроек уведомлений (если это уведомление о лайке)
+    try:
+        async with async_session() as session:
+            u = (await session.execute(select(User).where(User.tg_id == tg_id))).scalar_one_or_none()
+            if u and not u.notify_likes and "лайк" in text.lower():
+                return
+    except Exception:
+        pass
     try:
         await bot.send_message(tg_id, text)
     except Exception as e:
@@ -195,6 +203,10 @@ async def handle_action(callback: CallbackQuery, is_premium: bool = False):
                 await callback.message.answer(f"{emoji} Лайк отправлен (осталось: {remaining})")
             else:
                 await callback.message.answer(f"{emoji} Лайк отправлен!")
+                # проверка достижения «10 лайков»
+                from src.services.achievements import check_all
+                async with async_session() as s:
+                    await check_all(callback.bot, user.id, s)
 
     async with async_session() as session:
         next_candidate = await find_next_candidate(session, user)
@@ -350,6 +362,10 @@ async def handle_like_back(callback: CallbackQuery, is_premium: bool = False):
 
     if match and partner:
         await notify_match(callback.bot, user, partner)
+        from src.services.achievements import check_all
+        async with async_session() as s:
+            await check_all(callback.bot, user.id, s)
+            await check_all(callback.bot, partner.id, s)
     else:
         await callback.answer("💜 Лайк отправлен")
 

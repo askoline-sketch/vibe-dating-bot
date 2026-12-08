@@ -2,7 +2,6 @@ from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
 
 def profile_actions_keyboard(has_photos: bool = False) -> InlineKeyboardMarkup:
-    """Кнопки под анкетой."""
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
@@ -10,6 +9,9 @@ def profile_actions_keyboard(has_photos: bool = False) -> InlineKeyboardMarkup:
                 InlineKeyboardButton(text="🗑 Удалить фото", callback_data="delete_photo_menu"),
             ],
             [InlineKeyboardButton(text="✏️ Редактировать", callback_data="edit_profile")],
+            [InlineKeyboardButton(text="⚙️ Настройки", callback_data="settings_menu")],
+            [InlineKeyboardButton(text="💌 Поделиться ботом", callback_data="share_bot")],
+            [InlineKeyboardButton(text="🏆 Достижения", callback_data="show_achievements")],
             [InlineKeyboardButton(text="🗑 Удалить анкету", callback_data="delete_profile")],
             [InlineKeyboardButton(text="🏠 В меню", callback_data="back_to_menu")],
         ]
@@ -35,7 +37,6 @@ def edit_profile_keyboard() -> InlineKeyboardMarkup:
 
 
 def cancel_keyboard() -> InlineKeyboardMarkup:
-    """Кнопка отмены."""
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(text="❌ Отмена", callback_data="back_to_profile")],
@@ -44,7 +45,6 @@ def cancel_keyboard() -> InlineKeyboardMarkup:
 
 
 def delete_confirm_keyboard() -> InlineKeyboardMarkup:
-    """Подтверждение удаления анкеты."""
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(text="✅ Да, удалить", callback_data="confirm_delete_profile")],
